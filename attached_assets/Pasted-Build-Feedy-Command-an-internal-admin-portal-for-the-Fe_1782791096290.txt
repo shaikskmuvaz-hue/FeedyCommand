@@ -1,0 +1,227 @@
+Build "Feedy Command" — an internal admin portal for the Feedy platform. This is a React + TypeScript + Vite app with Tailwind CSS and shadcn/ui components. It connects to an existing Supabase project that is shared with a consumer app.
+
+## SUPABASE CONNECTION
+The Supabase URL and anon key are already configured in environment variables (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY). Use `@supabase/supabase-js` to connect. The file `src/lib/supabase.ts` already exists and exports a `supabase` client.
+
+## EXISTING DATABASE SCHEMA (do NOT create tables — they already exist in Supabase)
+
+### Tables:
+1. `shops` — id (uuid PK), owner_id (uuid), name (text), address (text nullable), latitude (float nullable), longitude (float nullable), phone (text nullable), image_url (text nullable), plan (text default 'free'), email_notifications_enabled (bool default true), feedback_retention_days (int default 30), midnight_auto_reset (bool default true), last_notification_sent_at (timestamptz nullable), created_at (timestamptz)
+
+2. `items` — id (uuid PK), shop_id (uuid FK→shops), category_id (uuid FK→menu_categories nullable), name (text), description (text nullable), price (float nullable), image_url (text nullable), feedback_options (text[] default []), is_active (bool default true), sort_order (int default 0), created_at (timestamptz)
+
+3. `feedback` — id (uuid PK), shop_id (uuid FK→shops), item_id (uuid FK→items), selected_option (text), comment (text nullable), client_ip (inet), created_at (timestamptz)
+
+4. `analytics_events` — id (uuid PK), event_type (text: 'qr_opened'|'shop_viewed'|'item_selected'|'feedback_submitted'), shop_id (uuid FK→shops nullable), item_id (uuid FK→items nullable), session_id (text nullable), metadata (jsonb default {}), created_at (timestamptz)
+
+5. `cohorts` — id (uuid PK), shop_id (uuid FK→shops), signup_date (date), activated (bool default false), first_feedback_date (date nullable), last_active_date (date nullable), created_at (timestamptz), updated_at (timestamptz)
+
+6. `daily_snapshots` — id (uuid PK), snapshot_date (date), total_shops (int), total_feedback (int), new_signups (int), dau (int), mau (int), stickiness (float), activation_rate (float), churn_rate (float), created_at (timestamptz)
+
+7. `feature_usage` — id (uuid PK), shop_id (uuid FK→shops nullable), feature_name (text), metadata (jsonb default {}), created_at (timestamptz)
+
+8. `user_roles` — id (uuid PK), user_id (uuid), role (enum: 'admin'|'moderator'|'user'), created_at (timestamptz)
+
+9. `admin_audit_log` — id (uuid PK), admin_user_id (uuid), action (text), target_table (text), target_id (uuid nullable), details (jsonb default {}), created_at (timestamptz)
+
+10. `menu_categories` — id (uuid PK), shop_id (uuid FK→shops), name (text), sort_order (int default 0), created_at (timestamptz)
+
+### Existing RPC functions (call via supabase.rpc()):
+- admin_delete_shop(p_shop_id uuid) — deletes shop and cascades
+- admin_update_shop_plan(p_shop_id uuid, p_new_plan text)
+- admin_get_metrics_overview() — returns JSON with platform metrics
+- admin_get_shop_stats() — returns shop_id, feedback_count, qr_opens
+- admin_get_feature_adoption() — returns feature_name, shop_count, adoption_rate
+- admin_trigger_snapshot() — creates a daily_snapshots entry
+- has_role(_user_id uuid, _role app_role) — checks if user has role
+- get_dau(), get_mau(), get_stickiness(), get_activation_rate(), get_churn_rate(), get_new_signups()
+
+## DESIGN SYSTEM
+- Brand color: #E05A30 (warm orange) for primary actions, accents, active states
+- Dark sidebar: bg-[#1A120B] with white/stone text
+- Main content area: bg-stone-50
+- Cards: bg-white with rounded-xl, border-stone-200, shadow-sm
+- Typography: font-semibold headings, text-stone-900 for headings, text-stone-500 for secondary
+- Buttons: rounded-lg with orange gradient for primary, outline for secondary
+- Badges: rounded-full, small text, colored per plan (stone=free, blue=starter, amber=pro)
+- Tables: clean with hover states, alternating subtle backgrounds
+- Loading: skeleton placeholders matching card shapes
+- Dark mode: NOT required — light mode only
+- Use lucide-react icons throughout (NOT emoji)
+- Animations: subtle fade-in on page load, smooth transitions
+
+## AUTH SYSTEM
+- Login page at /login with email + password (uses supabase.auth.signInWithPassword)
+- After login, check if user has 'admin' role in user_roles table
+- If not admin, sign out and show "Access denied — Feedy team only"
+- Protect all routes except /login — redirect to /login if not authenticated
+- Show loading spinner while checking auth state
+- Sign out button in sidebar bottom
+
+## PAGES TO BUILD (7 pages)
+
+### 1. LOGIN PAGE (/login)
+- Centered card with Feedy logo (orange "F" in rounded square)
+- Title: "Feedy Command" with subtitle "Internal admin portal"
+- Email and password inputs
+- Sign in button with loading state
+- Error messages for wrong credentials and non-admin users
+- Dark background: bg-[#1A120B]
+
+### 2. DASHBOARD PAGE (/ — home)
+- 4 KPI stat cards in a row:
+  - Total Shops (count from shops table)
+  - Total Feedback (count from feedback table)  
+  - Active Items (count from items table where is_active=true)
+  - Active Shops 7d (unique shop_ids with feedback in last 7 days)
+- Each card shows: icon (lucide), label, big number, subtitle with "today" count, trend arrow ↑↓ comparing today vs yesterday
+- Row 2: Two area charts side by side
+  - "New Signups (14 days)" — aggregate shops.created_at by day
+  - "Feedback Volume (14 days)" — aggregate feedback.created_at by day
+  - Use recharts: AreaChart with gradient fill, CartesianGrid, XAxis (date), YAxis, Tooltip
+  - Orange gradient for signups, blue gradient for feedback
+- Row 3: Two cards
+  - "Plan Distribution" — PieChart (recharts) showing count per plan (free/starter/pro)
+  - "Recent Signups" — list of 5 newest shops with name, plan badge, date, feedback count, click → /shops/:id
+
+### 3. SHOPS PAGE (/shops)
+- Header: "Shops" with total count subtitle
+- Search bar (debounced, searches name and address via ilike)
+- Plan filter dropdown (All / Free / Starter / Pro)
+- List of shops as clickable cards, each showing:
+  - Shop image (or placeholder icon) in rounded square
+  - Shop name (bold) + PlanBadge
+  - "Joined {date}" + address
+  - Feedback count + Item count on the right
+- Click any shop → navigate to /shops/:id
+- Pagination: "← Prev | Page X of Y | Next →" at bottom
+- Empty state: icon + "No shops registered yet" or "No shops match your search"
+
+### 4. SHOP DETAIL PAGE (/shops/:id)
+- Back button → /shops
+- Shop info card:
+  - Large shop image (or placeholder)
+  - Shop name + PlanBadge
+  - Address, phone, join date
+  - Plan change dropdown (Free/Starter/Pro) — calls supabase update + writes audit log
+- 3 stat cards: Feedback Today, Feedback This Week, Total Items
+- Two-column layout:
+  - Left: "Menu Items" card — list all items with active/inactive dot, name, feedback count
+  - Right: "Top Feedback Options" card — bar chart showing top 10 options by count with horizontal bars
+- "Recent Feedback" card below — last 20 feedback entries showing item name, option badge, comment (if any), relative time
+- Delete button (red, with confirmation dialog) — deletes shop + writes to admin_audit_log with shop name, plan, feedback count in details
+
+### 5. FEEDBACK PAGE (/feedback)
+- Header: "Feedback" with total count subtitle
+- List of ALL feedback across all shops, sorted newest first
+- Each entry shows: shop name (clickable → /shops/:id, orange colored), item name, option badge, comment, relative time
+- Pagination at bottom
+- Empty state if no feedback
+
+### 6. ANALYTICS PAGE (/analytics)
+- Tab switcher: Growth | Engagement | Health
+- Growth tab:
+  - "Daily Signups (30d)" — BarChart from recharts
+  - "Cumulative Shops" — AreaChart showing running total
+- Engagement tab:
+  - "Daily Feedback Volume (30d)" — AreaChart
+  - "Feedback vs Signups" — dual LineChart comparing both metrics
+- Health tab:
+  - If daily_snapshots table has data:
+    - "DAU / MAU" — dual LineChart
+    - "Activation & Churn Rate" — dual LineChart with percentage Y-axis
+  - If no snapshots: show message "No daily snapshots yet. The scheduled job needs to run at least once."
+- All charts use recharts with consistent styling: CartesianGrid strokeDasharray="3 3", stone-colored axes, proper tooltips
+
+### 7. AUDIT LOG PAGE (/audit-log)
+- Header: "Audit Log" with subtitle "Admin action history"
+- List of all entries from admin_audit_log, sorted newest first
+- Each entry shows:
+  - Shield icon
+  - Action badge (colored: blue for update_plan, red for delete_shop)
+  - "on {target_table}" label
+  - Admin user ID (truncated)
+  - Target ID (truncated, if present)
+  - Details JSON (collapsible or shown as small pre block)
+  - Formatted timestamp
+- Pagination
+- Empty state: shield icon + "No admin actions recorded yet"
+
+### 8. SETTINGS PAGE (/settings)
+- Simple card showing:
+  - Logged in as: {email}
+  - Sign out button (destructive variant)
+  - App version info
+
+## APP SHELL / LAYOUT
+- Fixed left sidebar (w-64) with dark background bg-[#1A120B]
+- Sidebar top: Feedy logo (orange "F" in rounded-xl square) + "Feedy" text + "Command Center" subtitle
+- Navigation items with lucide icons:
+  - LayoutDashboard → Dashboard (/)
+  - Store → Shops (/shops)
+  - MessageSquare → Feedback (/feedback)
+  - BarChart3 → Analytics (/analytics)
+  - ScrollText → Audit Log (/audit-log)
+  - Settings → Settings (/settings)
+- Active nav item: orange background tint + orange text
+- Inactive: stone-400 text, hover: stone-200
+- Sidebar bottom: Sign out button with LogOut icon
+- Main content: ml-64, with sticky header bar showing page title + subtitle + optional action buttons
+- Header: bg-white/80 backdrop-blur, border-b
+
+## DATA FETCHING LAYER (src/lib/api.ts)
+Create a file with these async functions that query Supabase directly:
+
+1. fetchOverview() — returns { totalShops, totalFeedback, totalItems, feedbackToday, newSignupsToday, activeShops, planBreakdown[] }
+2. fetchShops({ page, limit, search, plan, sort, order }) — returns { data[], total, page, limit }
+3. fetchShopDetail(shopId) — returns { shop, items[], recentFeedback[], stats: { feedbackToday, feedbackThisWeek, topOptions[] } }
+4. fetchAllFeedback({ page, limit, shopId, from, to }) — returns { data[], total, page, limit } with shop names and item names resolved
+5. fetchSignupTrend(days) — aggregate shops by created_at date → [{ date, value }]
+6. fetchFeedbackTrend(days) — aggregate feedback by created_at date → [{ date, value }]
+7. fetchDailyTrends(days) — select from daily_snapshots
+8. updateShopPlan(shopId, plan, adminUserId) — update + write audit log
+9. adminDeleteShop(shopId, adminUserId) — delete + write audit log with shop details
+10. fetchAuditLog(page, limit) — paginated audit log entries
+
+## UTILITY FILES
+- src/lib/formatters.ts — formatDate, formatDateTime, formatRelative (e.g., "2h ago"), formatNumber (e.g., "12.4K"), formatPercent
+- src/components/StatCard.tsx — reusable KPI card: title, value, subtitle, trend (up/down/neutral), trendValue, icon
+- src/components/PlanBadge.tsx — colored badge: Free (stone), Starter (blue), Pro (amber)
+
+## ROUTING
+Use wouter for routing (already installed):
+- /login → LoginPage
+- / → DashboardPage (protected)
+- /shops → ShopsPage (protected)  
+- /shops/:id → ShopDetailPage (protected)
+- /feedback → FeedbackPage (protected)
+- /analytics → AnalyticsPage (protected)
+- /audit-log → AuditLogPage (protected)
+- /settings → SettingsPage (protected)
+- * → NotFound
+
+Protected routes check auth + admin role, redirect to /login if not authorized.
+
+## DEPENDENCIES NEEDED
+- recharts (for all charts)
+- date-fns (for date formatting)
+- @supabase/supabase-js (should already be installed)
+- wouter (should already be installed)
+- lucide-react (should already be installed)
+- All shadcn/ui components that exist in src/components/ui/ (Card, Button, Input, Badge, Select, Skeleton, Dialog, AlertDialog, Tabs, Table, Separator, Label, Alert, Tooltip)
+
+## IMPORTANT RULES
+1. DO NOT create or modify any Supabase tables — they already exist
+2. DO NOT use emoji for navigation icons — use lucide-react icons
+3. DO NOT add dark mode — light mode only (except sidebar which is always dark)
+4. Keep the existing src/lib/supabase.ts and src/lib/auth.ts files — they already work
+5. Keep existing shadcn/ui components in src/components/ui/ — don't replace them
+6. All Supabase queries use the anon key client — RLS policies handle access control
+7. Every destructive admin action (delete shop, change plan) MUST write to admin_audit_log
+8. Use TypeScript throughout but don't over-type — use `any` for Supabase query results where types aren't critical
+9. Handle loading states with Skeleton components
+10. Handle empty states with icons + helpful text
+11. Handle errors with console.error + user-friendly toast/message
+12. Make everything production-ready — no placeholder data, no TODO comments, no console.logs in production code
+
+## FILE STRUCTURE
